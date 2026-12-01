@@ -172,7 +172,7 @@ diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/
  
  	/* allocate transmit descriptors */
  	err = iavf_setup_all_tx_resources(adapter);
-@@ -4481,6 +4477,41 @@
+@@ -4481,6 +4477,35 @@
  	iavf_free_all_tx_resources(adapter);
  
  	return err;
@@ -203,12 +203,6 @@ diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/
 +
 +	if (adapter->state != __IAVF_DOWN)
 +		return -EBUSY;
-+
-+	if (adapter->state == __IAVF_RUNNING &&
-+	    !test_bit(__IAVF_VSI_DOWN, adapter->vsi.state)) {
-+		dev_dbg(&adapter->pdev->dev, "VF is already open.\n");
-+		return 0;
-+	}
 +
 +	return iavf_start_queues(adapter);
  }
