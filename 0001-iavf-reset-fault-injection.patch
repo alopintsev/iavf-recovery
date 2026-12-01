@@ -1,0 +1,34 @@
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/intel/iavf/iavf_main.c
+--- a/drivers/net/ethernet/intel/iavf/iavf_main.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_main.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Copyright(c) 2013 - 2018 Intel Corporation. */
+ 
++#include <linux/error-injection.h>
+ #include <linux/net/intel/libie/rx.h>
+ #include <net/netdev_lock.h>
+ 
+@@ -3064,6 +3065,13 @@
+ 		adapter->aq_required |= IAVF_FLAG_AQ_CONFIGURE_QUEUES_BW;
+ }
+ 
++/* Keep startup separate so one test failure affects only reset recovery. */
++static noinline enum iavf_status iavf_reset_reinit_adminq(struct iavf_hw *hw)
++{
++	return iavf_init_adminq(hw);
++}
++ALLOW_ERROR_INJECTION(iavf_reset_reinit_adminq, ERRNO);
++
+ /**
+  * iavf_reset_step - Perform the VF reset sequence
+  * @adapter: board private structure
+@@ -3173,7 +3181,7 @@
+ 	/* kill and reinit the admin queue */
+ 	iavf_shutdown_adminq(hw);
+ 	adapter->current_op = VIRTCHNL_OP_UNKNOWN;
+-	status = iavf_init_adminq(hw);
++	status = iavf_reset_reinit_adminq(hw);
+ 	if (status) {
+ 		dev_info(&adapter->pdev->dev, "Failed to init adminq: %d\n",
+ 			 status);
