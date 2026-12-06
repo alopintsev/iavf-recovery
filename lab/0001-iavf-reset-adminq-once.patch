@@ -1,0 +1,26 @@
+--- a/drivers/net/ethernet/intel/iavf/iavf_main.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_main.c
+@@ -53,6 +53,11 @@
+ MODULE_IMPORT_NS("LIBIE");
+ MODULE_IMPORT_NS("LIBIE_ADMINQ");
+ MODULE_LICENSE("GPL v2");
++
++/* Test harness for the post-reset Admin Queue error path. */
++static bool lab_fail_reset_adminq_once;
++module_param(lab_fail_reset_adminq_once, bool, 0600);
++MODULE_PARM_DESC(lab_fail_reset_adminq_once, "Fail post-reset Admin Queue init once");
+ 
+ static const struct net_device_ops iavf_netdev_ops;
+ 
+@@ -3216,7 +3221,10 @@
+ 	/* kill and reinit the admin queue */
+ 	iavf_shutdown_adminq(hw);
+ 	adapter->current_op = VIRTCHNL_OP_UNKNOWN;
+-	status = iavf_init_adminq(hw);
++	if (xchg(&lab_fail_reset_adminq_once, false))
++		status = IAVF_ERR_ADMIN_QUEUE_ERROR;
++	else
++		status = iavf_init_adminq(hw);
+ 	if (status) {
+ 		dev_info(&adapter->pdev->dev, "Failed to init adminq: %d\n",
+ 			 status);

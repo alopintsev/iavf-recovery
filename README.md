@@ -1,44 +1,92 @@
 # iavf queue recovery after a failed VF reset
 
-If the Admin Queue fails to initialize during an `iavf` reset, the VF can complete its subsequent initialization while the registered interface remains `IFF_UP` and its data queues stay closed. The proposed fix restarts the queues in that case using the same helper as a normal interface open. It preserves the Linux administrative state and lets the standard PF link event restore carrier.
+This repository contains a proposed Linux `iavf` fix and its regression tools.
+After Admin Queue initialization fails during a VF reset, the registered
+interface can retain `IFF_UP` after subsequent initialization while its data
+queues stay closed. The patch restarts those queues and retries failed
+preparation through the existing watchdog.
 
-## Files
+## Current candidate: v2
 
-- [0001](0001-iavf-reset-fault-injection.patch) adds a lab-only hook for a one-shot Admin Queue failure during reset.
-- [0002](0002-iavf-restore-queues-after-reinit.patch) is the driver fix candidate. It can be applied independently.
-- [Local C regression](check-iavf-finish-config.py) compiles the actual finish-config worker with stand-ins for kernel APIs and queue operations.
-- [Hardware regression](iavf-reset-regression.py) checks that the injected failure is consumed and IPv6 traffic returns with `IFF_UP` intact.
+- [Upstream patch v2](patches/v2/0001-iavf-restore-queues-after-failed-VF-reset.patch)
+- [MAC recovery regressions: 39 C cases](tests/check-mac-recovery.py)
+- [Finish-config regressions: 10 C cases](tests/check-finish-config.py)
+- [Lab-only hook and hardware test](lab/README.md)
+- [Validation results and limits](docs/validation-v2.md)
 
-## Reproduce on the Ubuntu baseline
+Base: net `0d39bf81267861742b80d5f1c52e8a63e9ca0ca1`.
+Patched `iavf_main.c` SHA-256:
+`e134c567c8f18cdc9f98e096b7f94cbdb3f66c7716a53b590ac7c496d2ac20ce`.
 
-Run the following from the root of this repository. The command checks out the source tag used for the local regression.
+This corrected v2 preserves pending MAC DEL, cancels stale unsent ADD and
+rearms current additions. Primary/UC/MC preparation finishes before queue
+resources are allocated; an allocation error leaves the adapter DOWN for retry.
+It also retries a restart skipped before resume attaches the netdev, serializes
+resume reset intent, and gives partial traffic-IRQ unwind one owner.
+
+Scope is queue recovery and current primary/UC/MC replay. Complete restoration
+of VLAN, ADq, cloud or FDIR configuration is not promised. The original PF reset
+trigger is unknown. V2 is prepared for upstream review; this repository does
+not imply upstream acceptance or public submission of v2. The lab hook is
+separate and is not part of the upstream fix.
+
+## Run the C regressions
+
+Use Python 3 and a host C compiler with GNU C11 support. For `--sanitizers`, the
+compiler/runtime must provide AddressSanitizer and UndefinedBehaviorSanitizer.
+These checks compile extracted source with stubs; they do not load modules,
+change an interface or require root.
+
+Obtain a net source checkout at the pinned base, then apply the patch:
 
 ```sh
 patches=$PWD
-git clone --depth 1 --branch Ubuntu-7.0.0-38.38 \
-  'https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/resolute' ../linux-iavf
-driver=../linux-iavf/drivers/net/ethernet/intel/iavf/iavf_main.c
-python3 check-iavf-finish-config.py "$driver"
-git -C ../linux-iavf apply "$patches/0002-iavf-restore-queues-after-reinit.patch"
-python3 check-iavf-finish-config.py "$driver"
+base=0d39bf81267861742b80d5f1c52e8a63e9ca0ca1
+git init ../linux-net
+git -C ../linux-net remote add origin \
+  https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git
+git -C ../linux-net fetch --depth 1 origin "$base"
+git -C ../linux-net checkout --detach FETCH_HEAD
+driver=../linux-net/drivers/net/ethernet/intel/iavf/iavf_main.c
+
+# Baseline: seven PASS and three FAIL, exit 1.
+python3 tests/check-finish-config.py "$driver"
+
+git -C ../linux-net am \
+  "$patches/patches/v2/0001-iavf-restore-queues-after-failed-VF-reset.patch"
+
+# Patched: 10 PASS, then 39 PASS, both exit 0.
+python3 tests/check-finish-config.py "$driver"
+python3 tests/check-mac-recovery.py "$driver" \
+  --kernel-context ../linux-net --sanitizers
 ```
 
-The first local check exits `1` and the patched check exits `0`. It tests driver control flow with stubs. The kernel object also compiled with both patches for Linux `7.3.6` on x86-64 and arm64. Hardware verification is pending.
+The MAC suite reads driver functions from `source` and the unchanged
+`net/core/dev_addr_lists.c` and `iavf_virtchnl.c` from `--kernel-context`.
+Its PF, allocator, locking, scheduler and hardware surfaces use stand-ins.
+It checks control flow, outgoing address records, partial preparation, retry
+and resource ownership; it does not prove kernel locking or hardware behavior.
+`--keep-c FILE` saves generated C; `--json FILE` saves results.
 
-For a hardware comparison, use a dedicated Linux guest with one `iavf` VF and a separate IPv6 link-local peer. Keep a VM console open because the test resets the guest VF. Build and boot a debug kernel with patch `0001` alone, then repeat with both patches using the same configuration. Enable `CONFIG_I40EVF` so the kernel selects `CONFIG_IAVF`, and enable `KPROBES`, `DEBUG_KERNEL`, `DEBUG_FS`, `FUNCTION_ERROR_INJECTION`, `FAULT_INJECTION`, `FAULT_INJECTION_DEBUG_FS`, and `FAIL_FUNCTION`. Mount debugfs in the guest. [Kernel fault injection](https://docs.kernel.org/fault-injection/fault-injection.html)
+## Validation status, 6 December 2026
 
-```sh
-sudo python3 ./iavf-reset-regression.py eth0 fe80::2 --timeout 30
-```
+The final candidate passes all 39 MAC/retry cases and the ten finish-config
+cases. Current-net driver builds pass under x86 allmodconfig and allyesconfig.
+Matching Ubuntu clean/lab modules compile and match kernel symbol CRCs.
+Hardware A/B on an Intel X722 VF recovers after an injected post-reset AQ -53
+with the fix; the baseline stays without carrier for the 30-second observation
+window. The clean corrected backport then ran under normal traffic for 14h52m
+without new iavf/kernel warning messages or error/drop counters.
 
-Use the actual interface and the lab peer's IPv6 address. Expected hardware results are exit `1` on the original recovery path and exit `0` with the fix. Exit `2` means an inconclusive run and exit `4` means a missing prerequisite. The test uses a guest RX ring resize to trigger a reset and injects `-53` once. The historical fix for a crash during failed reset recovery also makes a repeated run under TX load relevant before submission. [Earlier upstream fix](https://github.com/torvalds/linux/commit/08f1c147b7265245d67321585c68a27e990e0c4b)
+See [the validation record](docs/validation-v2.md) for what was tested and what
+was not. The current-net kernel was not booted. Kernel networking selftests,
+lockdep and real MAC-allocation failure injection were not run.
 
-## Prepare the upstream patch
+## Historical v1 files
 
-Clone the networking fixes tree next to this repository. Apply `0002` there when preparing the driver change for review. Keep `0001` in the lab build. Submit the driver fix as `[PATCH net]` after gathering the hardware results. [Netdev patch workflow](https://docs.kernel.org/process/maintainer-netdev.html#git-trees-and-patch-flow)
-
-```sh
-git clone --depth 1 --branch main \
-  https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git ../linux-net
-git -C ../linux-net apply --check "$PWD/0002-iavf-restore-queues-after-reinit.patch"
-```
+The root `0001-iavf-reset-fault-injection.patch`,
+`0002-iavf-restore-queues-after-reinit.patch`, `check-iavf-finish-config.py` and
+`iavf-reset-regression.py` are the original v1 work and remain for history.
+The old hook uses kernel function error injection; the current tested hook in
+`lab/` uses a one-shot module parameter. Use `patches/v2/` and `tests/` for the
+current candidate.
