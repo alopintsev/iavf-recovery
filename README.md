@@ -96,10 +96,13 @@ injected post-reset Admin Queue -53 with the fix; the baseline stays without
 carrier for the 30-second observation window. Normal ring-resize resets pass
 on both variants.
 
-The clean final backport was then loaded temporarily and passed an immediate
-health check. **The one-hour v3 soak is pending in this record.** The historical
-v2 overnight run is not v3 soak evidence. See [the v3 validation record](docs/validation-v3.md)
-for exact source hashes and build/runtime limits.
+The clean final backport was then loaded temporarily. The one-hour follow-up
+passed at 13:50 MSK on 8 December, 62m46s after A/B completion: the expected
+module and boot remained present, carrier and `IFF_UP` were set, traffic grew,
+and the checked error/drop counters were zero. This snapshot plus journal
+check does not prove uninterrupted availability or exclude hidden historical
+packet drops. See [the v3 validation record](docs/validation-v3.md) for the
+observations, exact source hashes and build/runtime limits.
 
 ## Historical files
 

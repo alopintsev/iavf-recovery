@@ -53,8 +53,12 @@ directly; it does not simulate a full reset or NAPI-enable scheduler.
 - Native iavf-only rebuilds pass in the prior x86 allmodconfig and allyesconfig
   build trees using GCC 13.4.0, `W=1` and `-Werror` on changed driver objects.
   Both changed source files match the hashes above. There are no driver
-  warnings. These checks took about 82 seconds; they are not final full-kernel
-  relinks. Earlier full-kernel builds covered an older candidate.
+  warnings. Global `WERROR` and `DRM_WERROR` are disabled for pre-existing
+  baseline diagnostics; allyesconfig retains `KASAN_OUTLINE`. Both changed
+  driver objects explicitly retain `-Werror` and `W=1`. The final rebuilds use
+  the same configuration digests as the earlier full builds. These checks
+  took about 82 seconds; they are not final full-kernel relinks. Earlier
+  full-kernel builds covered an older candidate.
 - Clean and lab Ubuntu 7.0.0-38-generic backports build with GCC 15.2.0 and
   `-Werror` on changed objects, in about 16 seconds. Vermagic matches the
   running kernel; all 198 clean and 199 lab imported symbol CRCs match its
@@ -82,8 +86,18 @@ rings of 512, increasing traffic counters, zero errors/drops, active dependent
 services and no new iavf/kernel warnings. The installed disk module and initrd
 were unchanged.
 
-**The one-hour soak is pending in this record.** No completed long-duration
-final-v3 run is claimed. The 14h52m historical v2 run applies only to v2.
+The one-hour follow-up passed at **13:50 MSK on 8 December**, 62m46s after A/B
+completion. The snapshot confirmed the same boot and expected clean corrected
+module, carrier and `IFF_UP`, RX/TX rings of 512, no lab hook, active dependent
+services, and unchanged disk-module and initrd hashes. Two counter samples two
+seconds apart showed another 12,935 RX packets and 36,357 TX packets; all
+checked error/drop counters were zero. The kernel journal since A/B completion
+had no matches for iavf/reset or warning/error diagnostics.
+
+This completes the one-hour observation as a follow-up snapshot plus journal
+check. It is not a stress test and does not prove uninterrupted availability
+or the absence of hidden historical packet drops. The 14h52m historical v2 run
+applies only to v2.
 
 ## Limits
 

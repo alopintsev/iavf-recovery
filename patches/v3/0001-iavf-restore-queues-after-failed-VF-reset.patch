@@ -68,9 +68,9 @@ allyesconfig builds passed with W=1 and -Werror on changed objects, with
 no driver warnings. This final revision was not fully relinked or booted
 as a native net kernel. Source-extracted C tests with bounded API/PF/IRQ
 stubs passed under ASan/UBSan: 63 MAC/retry cases, 10 finish-config
-cases, and two differential regressions (baseline PASS, prior v3 FAIL,
-final PASS). These are not live fault-injection tests for MAC
-quota or IRQs.
+cases, and two differential regressions (baseline PASS, intermediate
+draft FAIL, final PASS). These are not live fault-injection tests for
+MAC quota or IRQs.
 
 On 8 December, an Ubuntu 7.0.0-38-generic backport passed a hardware
 A/B: a one-shot post-reset init_adminq() -53 left baseline without
@@ -78,9 +78,14 @@ carrier for 30 seconds; the corrected module recovered carrier and IPv6
 with IFF_UP preserved. Normal ring-resize resets passed on both. The
 older Ubuntu void/asynchronous ADD transport semantics are retained;
 this does not test every native net transport path. The original PF
-reset trigger is unknown. Scope remains queue and
-current primary/UC/MC recovery.
+reset trigger is unknown. Scope remains queue and current primary/UC/MC
+recovery.
 
+A follow-up check about 63 minutes after the A/B completion confirmed
+that the same clean module remained loaded, carrier was up and RX/TX
+counters were increasing. Error/drop counters were zero, and the kernel
+journal had no new entries since A/B completion. This was a follow-up
+snapshot and journal check, not continuous availability testing.
 
 Validation details:
 https://github.com/alopintsev/iavf-recovery/blob/main/docs/validation-v3.md
