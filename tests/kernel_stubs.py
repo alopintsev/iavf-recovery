@@ -106,9 +106,11 @@ static void iavf_change_state(struct iavf_adapter *p,int state) { p->last_state=
 static int netif_set_real_num_rx_queues(struct net_device *d,int n) { (void)d;(void)n;return 0; }
 static int netif_set_real_num_tx_queues(struct net_device *d,int n) { (void)d;(void)n;return 0; }
 static int register_netdevice(struct net_device *d) { d->reg_state=NETREG_REGISTERED;d->addr_initialized=true;return 0; }
+static bool net_ratelimit(void) { return true; }
 #define netdev_err(d,...) ((void)(d),(void)++errors)
 #define netdev_err_ratelimited netdev_err
 #define dev_err(d,...) ((void)(d),(void)++errors)
+#define dev_err_ratelimited dev_err
 #define dev_info(d,...) ((void)(d))
 #define dev_dbg(d,...) ((void)(d))
 #define kfree free

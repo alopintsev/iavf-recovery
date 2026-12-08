@@ -6,7 +6,7 @@ and returns `IAVF_ERR_ADMIN_QUEUE_ERROR` (-53) from the post-reset Admin Queue
 initialization path. Startup initialization is unchanged.
 
 This hook is separate from the upstream fix. It is the same hook used in the
-recorded final-v2 Ubuntu hardware A/B. It does not depend on debugfs, kprobes or
+recorded final-v2 and corrected-v3 Ubuntu hardware A/B. It does not depend on debugfs, kprobes or
 the older root-directory function-error-injection patch.
 
 Use a dedicated guest with one iavf VF, a separate IPv6 link-local peer and a
@@ -17,7 +17,7 @@ VM recovery under operator control.
 Build two lab modules against the same source/configuration:
 
 1. Baseline plus `lab/0001-iavf-reset-adminq-once.patch`.
-2. The current v2 fix plus that same lab hook.
+2. The current v3 fix plus that same lab hook.
 
 Load the selected module, establish baseline traffic and run:
 

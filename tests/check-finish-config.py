@@ -13,6 +13,7 @@ PRELUDE = r'''
 
 #define container_of(p, type, field) ((type *)((char *)(p) - offsetof(type, field)))
 #define VIRTCHNL_OP_UNKNOWN 0
+#define VIRTCHNL_OP_GET_STATS 99
 #define IFF_UP 1
 #define NETREG_REGISTERED 1
 #define IAVF_FLAG_SETUP_NETDEV_FEATURES (1UL << 0)
@@ -20,6 +21,8 @@ PRELUDE = r'''
 #define IAVF_FLAG_RESET_PENDING (1UL << 2)
 #define IAVF_FLAG_RESET_NEEDED (1UL << 3)
 #define IAVF_FLAG_QUEUES_DISABLED (1UL << 4)
+#define IAVF_FLAG_AQ_GET_CONFIG (1ULL << 0)
+#define IAVF_FLAG_AQ_EXTENDED_CAPS (1ULL << 1)
 #define __IAVF_IN_REMOVE_TASK 1
 
 enum { __IAVF_DOWN, __IAVF_RUNNING, __IAVF_INIT_CONFIG_ADAPTER, __IAVF_RESETTING };
@@ -31,6 +34,7 @@ struct iavf_adapter {
     struct net_device *netdev;
     struct pci_dev *pdev;
     unsigned long flags, crit_section;
+    unsigned long long aq_required;
     int state, last_state, num_active_queues, current_op;
 };
 
@@ -41,6 +45,7 @@ void rtnl_unlock(void) { rtnl_locked = false; }
 void netdev_lock(struct net_device *d) { (void)d; device_locked = true; }
 void netdev_unlock(struct net_device *d) { (void)d; device_locked = false; }
 void netdev_update_features(struct net_device *d) { (void)d; }
+bool net_ratelimit(void) { return true; }
 bool netif_device_present(struct net_device *d) { return d->present; }
 bool test_bit(int n, unsigned long *v) { return (*v >> n) & 1; }
 void netif_set_real_num_rx_queues(struct net_device *d, int n) { (void)d; (void)n; }
