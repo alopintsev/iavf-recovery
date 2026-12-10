@@ -35,4 +35,5 @@ python3 tests/v3/check-irq-affinity.py --kernel-context ../linux-net-v3 --saniti
 The 63-case wrapper always enables ASan and UBSan. It targets the patched source,
 which supplies the recovery helpers. The wrapper and the two normal-operation
 checks accept `--keep-c FILE` and `--json FILE` to save generated C and results.
-Use `--revision REF` to read immutable objects from the supplied kernel checkout.
+The two normal-operation checks also accept `--revision REF` to read immutable
+objects from the supplied kernel checkout.
