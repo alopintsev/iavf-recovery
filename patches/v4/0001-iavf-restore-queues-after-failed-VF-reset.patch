@@ -1,0 +1,623 @@
+From fc48da29e7ac8ca4749b4d885abbe1d1cfd68be9 Mon Sep 17 00:00:00 2001
+From: Alexander Lopintsev <cldlss@gmail.com>
+Date: Mon, 7 Dec 2026 14:02:54 +0300
+Subject: [PATCH net v4] iavf: restore queues after failed VF reset
+
+If Admin Queue initialization fails during a VF reset, iavf_disable_vf()
+frees the queues and lets the watchdog retry initialization. The
+registered netdev can retain IFF_UP while the adapter reaches
+__IAVF_DOWN. The finish-config worker updates the queue counts, leaving
+the data queues stopped and traffic blocked until a manual down/up.
+
+Share the queue-start sequence with ndo_open and run it from finish
+config for a registered, administratively up VF. Take RTNL before the
+netdev lock and wait for VF resource and extended-capability
+negotiation. Skip detached devices, removal and pending resets. Allow
+statistics requests through the recovery gates.
+
+Leave failed queue starts DOWN and retry through the watchdog, including
+starts skipped before resume attaches the netdev. Publish the resume
+reset intent under RTNL and the netdev lock. After an automatic
+queue-start failure, have both the watchdog and finish-config worker
+check the same two-second deadline. Keep retries independent of
+statistics wakeups and rate-limit the queue restart error message.
+
+Reconcile the current primary and UC/MC filters before allocating queue
+resources. Refresh retained primary types, preserve pending deletes and
+replay pending additions. Replaying only pending entries avoids the ICE
+PF's quota check on redundant additions. Restore locally unsent entries
+and rearm the AQ ADD flag only when an eligible filter from the failed
+batch is restored. Skip pending deletes and tentative primary changes
+that ndo_set_mac rolls back. This keeps single and final batches pending
+after a local send failure. Rate-limit the ADD send error message.
+
+Bind each traffic vector's NAPI to its IRQ after request_irq() succeeds
+so retries restore the notifier. Detach NAPI before freeing an acquired
+IRQ. Leave partial unwind to the request helper and skip unused vectors
+during that unwind. Keep address-list locking out of early probe
+failures and propagate MAC preparation errors.
+
+The failure was observed in an SR-IOV guest. A lab-only, one-shot
+failure of post-reset iavf_init_adminq() reproduces the missing queue
+restart. The original PF reset trigger is unknown.
+
+Developed with AI assistance (Codex).
+
+Fixes: d916d273041b ("Revert "iavf: Do not restart Tx queues after reset task failure"")
+Signed-off-by: Alexander Lopintsev <cldlss@gmail.com>
+---
+Changes since v3:
+- Bind NAPI to a traffic IRQ after request_irq() succeeds. Keep detach
+  before free_irq() so retry and close/open restore the affinity
+  notifier.
+- Wait at least two seconds after a failed automatic queue start before
+  attempting another. The watchdog and finish-config check the same
+  deadline under the netdev lock, even when statistics wake the
+  watchdog early.
+- Rearm the AQ ADD flag only when restoring an eligible entry from a
+  locally failed send. This also covers a single batch or the last
+  batch, where the flag was cleared before the send.
+- Wrap new lines to fit the 80-column checkpatch limit.
+
+Changes carried forward from v3:
+- Wait for VF resource and extended-capability negotiation. Preserve
+  pending primary and UC/MC additions and deletes without replaying
+  acknowledged filters.
+- Keep partial IRQ unwind in the request helper and publish resume
+  reset intent under RTNL and the netdev lock.
+
+Validation:
+- All 104 source-extracted upstream cases and 34 Ubuntu-backport cases
+  passed with ASan/UBSan and userspace stubs.
+- iavf-only allmodconfig and allyesconfig builds passed with GCC 13.4,
+  W=1 and -Werror for changed C files, with no driver warnings. The
+  native v4 kernel was neither fully relinked nor booted.
+- In an SR-IOV guest running an Ubuntu 7.0.0-38-generic backport, a
+  one-shot post-reset iavf_init_adminq() failure (-53) left the
+  baseline without carrier for 30 seconds with IFF_UP still set. v4
+  recovered carrier and IPv6 with IFF_UP preserved. Ordinary ring
+  resize resets passed on both. The backport retains its older
+  asynchronous primary-MAC path. The A/B covers the Admin Queue
+  initialization failure. IRQ and ADD failures were covered by the
+  source-extracted cases.
+- A follow-up 15 hours and 11 minutes after the A/B found the same
+  clean module loaded, carrier up, traffic counters increasing, zero
+  error/drop counters, the same boot ID and no matching new kernel
+  journal entries. This was a snapshot and journal check.
+
+Patch and validation:
+https://github.com/alopintsev/iavf-recovery/tree/main/patches/v4
+https://github.com/alopintsev/iavf-recovery/blob/main/docs/validation-v4.md
+
+ drivers/net/ethernet/intel/iavf/iavf.h        |   2 +
+ drivers/net/ethernet/intel/iavf/iavf_main.c   | 243 ++++++++++++++----
+ .../net/ethernet/intel/iavf/iavf_virtchnl.c   |  32 ++-
+ 3 files changed, 220 insertions(+), 57 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/iavf/iavf.h b/drivers/net/ethernet/intel/iavf/iavf.h
+index 8c45536fd502..cd111385dc38 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf.h
++++ b/drivers/net/ethernet/intel/iavf/iavf.h
+@@ -391,6 +391,8 @@ struct iavf_adapter {
+ 	unsigned long crit_section;
+ 
+ 	struct delayed_work watchdog_task;
++	unsigned long queue_recovery_retry;
++	bool queue_recovery_failed;
+ 	bool link_up;
+ 	enum virtchnl_link_speed link_speed;
+ 	/* This is only populated if the VIRTCHNL_VF_CAP_ADV_LINK_SPEED is set
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/intel/iavf/iavf_main.c
+index 4de3ea8525b3..260569ac7809 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_main.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_main.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Copyright(c) 2013 - 2018 Intel Corporation. */
+ 
++#include <linux/net.h>
+ #include <linux/net/intel/libie/rx.h>
+ #include <net/netdev_lock.h>
+ 
+@@ -14,6 +15,7 @@
+ #define CREATE_TRACE_POINTS
+ #include "iavf_trace.h"
+ 
++static int iavf_start_queues(struct iavf_adapter *adapter, bool reinit);
+ static int iavf_setup_all_tx_resources(struct iavf_adapter *adapter);
+ static int iavf_setup_all_rx_resources(struct iavf_adapter *adapter);
+ static int iavf_close(struct net_device *netdev);
+@@ -551,6 +553,7 @@ iavf_request_traffic_irqs(struct iavf_adapter *adapter, char *basename)
+ 				 "Request_irq failed, error: %d\n", err);
+ 			goto free_queue_irqs;
+ 		}
++		netif_napi_set_irq_locked(&q_vector->napi, irq_num);
+ 	}
+ 
+ 	return 0;
+@@ -558,6 +561,10 @@ iavf_request_traffic_irqs(struct iavf_adapter *adapter, char *basename)
+ free_queue_irqs:
+ 	while (vector) {
+ 		vector--;
++		if (!adapter->q_vectors[vector].tx.ring &&
++		    !adapter->q_vectors[vector].rx.ring)
++			continue;
++		netif_napi_set_irq_locked(&adapter->q_vectors[vector].napi, -1);
+ 		irq_num = adapter->msix_entries[vector + NONQ_VECS].vector;
+ 		free_irq(irq_num, &adapter->q_vectors[vector]);
+ 	}
+@@ -1311,6 +1318,79 @@ static void iavf_clear_mac_filters(struct iavf_adapter *adapter)
+ 	spin_unlock_bh(&adapter->mac_vlan_list_lock);
+ }
+ 
++/* Reconcile the current address set without losing pending PF updates. */
++static int iavf_reinit_mac_filters(struct iavf_adapter *adapter)
++{
++	struct net_device *netdev = adapter->netdev;
++	struct iavf_mac_filter *f, *ftmp;
++	struct netdev_hw_addr *ha;
++	int err;
++
++	netdev_assert_locked(netdev);
++
++	netif_addr_lock_bh(netdev);
++	spin_lock_bh(&adapter->mac_vlan_list_lock);
++	__dev_uc_unsync(netdev, NULL);
++	__dev_mc_unsync(netdev, NULL);
++
++	/* Classify existing entries before any allocation can fail. */
++	list_for_each_entry(f, &adapter->mac_filter_list, list) {
++		f->is_primary =
++			ether_addr_equal(f->macaddr, adapter->hw.mac.addr);
++		f->remove = !f->is_primary;
++	}
++	netdev_for_each_uc_addr(ha, netdev) {
++		f = iavf_find_filter(adapter, ha->addr);
++		if (f)
++			f->remove = false;
++	}
++	netdev_for_each_mc_addr(ha, netdev) {
++		f = iavf_find_filter(adapter, ha->addr);
++		if (f)
++			f->remove = false;
++	}
++	list_for_each_entry_safe(f, ftmp, &adapter->mac_filter_list, list) {
++		if (!f->remove) {
++			/* Do not replay filters acknowledged by the PF. */
++			if (f->add || !f->add_handled) {
++				f->add = true;
++				f->add_handled = false;
++			}
++		} else if (f->add && f->is_new_mac && !f->add_handled) {
++			/* This stale address was never submitted to the PF. */
++			list_del(&f->list);
++			kfree(f);
++		} else {
++			/* Keep the DEL record without replaying a stale ADD. */
++			f->add = false;
++		}
++	}
++
++	if (!iavf_add_filter(adapter, adapter->hw.mac.addr)) {
++		err = -ENOMEM;
++		goto out;
++	}
++	err = __hw_addr_sync_dev(&netdev->uc, netdev, iavf_addr_sync,
++				 iavf_addr_unsync);
++	if (err)
++		goto out;
++	err = __hw_addr_sync_dev(&netdev->mc, netdev, iavf_addr_sync,
++				 iavf_addr_unsync);
++
++out:
++	/* Communication failure may have cleared the pending AQ requests. */
++	list_for_each_entry(f, &adapter->mac_filter_list, list) {
++		if (f->add)
++			adapter->aq_required |= IAVF_FLAG_AQ_ADD_MAC_FILTER;
++		if (f->remove)
++			adapter->aq_required |= IAVF_FLAG_AQ_DEL_MAC_FILTER;
++	}
++	spin_unlock_bh(&adapter->mac_vlan_list_lock);
++	netif_addr_unlock_bh(netdev);
++
++	return err;
++}
++
+ /**
+  * iavf_clear_cloud_filters - Remove cloud filters not sent to PF yet and
+  * mark other to be removed.
+@@ -1819,7 +1899,7 @@ static int iavf_init_rss(struct iavf_adapter *adapter)
+  **/
+ static int iavf_alloc_q_vectors(struct iavf_adapter *adapter)
+ {
+-	int q_idx = 0, num_q_vectors, irq_num;
++	int q_idx = 0, num_q_vectors;
+ 	struct iavf_q_vector *q_vector;
+ 
+ 	num_q_vectors = adapter->num_msix_vectors - NONQ_VECS;
+@@ -1828,7 +1908,6 @@ static int iavf_alloc_q_vectors(struct iavf_adapter *adapter)
+ 		return -ENOMEM;
+ 
+ 	for (q_idx = 0; q_idx < num_q_vectors; q_idx++) {
+-		irq_num = adapter->msix_entries[q_idx + NONQ_VECS].vector;
+ 		q_vector = &adapter->q_vectors[q_idx];
+ 		q_vector->adapter = adapter;
+ 		q_vector->vsi = &adapter->vsi;
+@@ -1836,7 +1915,6 @@ static int iavf_alloc_q_vectors(struct iavf_adapter *adapter)
+ 		q_vector->reg_idx = q_idx;
+ 		netif_napi_add_config_locked(adapter->netdev, &q_vector->napi,
+ 					     iavf_napi_poll, q_idx);
+-		netif_napi_set_irq_locked(&q_vector->napi, irq_num);
+ 	}
+ 
+ 	return 0;
+@@ -1994,6 +2072,13 @@ err:
+ 	return err;
+ }
+ 
++/* Caller holds the netdev lock, as does the recovery failure path. */
++static bool iavf_queue_recovery_ready(struct iavf_adapter *adapter)
++{
++	return !adapter->queue_recovery_failed ||
++	       time_after_eq(jiffies, adapter->queue_recovery_retry);
++}
++
+ /**
+  * iavf_finish_config - do all netdev work that needs RTNL
+  * @work: our work_struct
+@@ -2003,21 +2088,23 @@ err:
+ static void iavf_finish_config(struct work_struct *work)
+ {
+ 	struct iavf_adapter *adapter;
++	struct net_device *netdev;
+ 	bool netdev_released = false;
+ 	int pairs, err;
+ 
+ 	adapter = container_of(work, struct iavf_adapter, finish_config);
++	netdev = adapter->netdev;
+ 
+ 	/* Always take RTNL first to prevent circular lock dependency;
+ 	 * the dev->lock (== netdev lock) is needed to update the queue number.
+ 	 */
+ 	rtnl_lock();
+-	netdev_lock(adapter->netdev);
++	netdev_lock(netdev);
+ 
+ 	if ((adapter->flags & IAVF_FLAG_SETUP_NETDEV_FEATURES) &&
+-	    adapter->netdev->reg_state == NETREG_REGISTERED &&
++	    netdev->reg_state == NETREG_REGISTERED &&
+ 	    !test_bit(__IAVF_IN_REMOVE_TASK, &adapter->crit_section)) {
+-		netdev_update_features(adapter->netdev);
++		netdev_update_features(netdev);
+ 		adapter->flags &= ~IAVF_FLAG_SETUP_NETDEV_FEATURES;
+ 	}
+ 
+@@ -2027,33 +2114,56 @@ static void iavf_finish_config(struct work_struct *work)
+ 		 * state == __IAVF_DOWN
+ 		 */
+ 		pairs = adapter->num_active_queues;
+-		netif_set_real_num_rx_queues(adapter->netdev, pairs);
+-		netif_set_real_num_tx_queues(adapter->netdev, pairs);
++		netif_set_real_num_rx_queues(netdev, pairs);
++		netif_set_real_num_tx_queues(netdev, pairs);
+ 
+-		if (adapter->netdev->reg_state != NETREG_REGISTERED) {
+-			netdev_unlock(adapter->netdev);
++		if (netdev->reg_state != NETREG_REGISTERED) {
++			netdev_unlock(netdev);
+ 			netdev_released = true;
+-			err = register_netdevice(adapter->netdev);
++			err = register_netdevice(netdev);
+ 			if (err) {
+ 				dev_err(&adapter->pdev->dev, "Unable to register netdev (%d)\n",
+ 					err);
+ 
+ 				/* go back and try again.*/
+-				netdev_lock(adapter->netdev);
++				netdev_lock(netdev);
+ 				iavf_free_rss(adapter);
+ 				iavf_free_misc_irq(adapter);
+ 				iavf_reset_interrupt_capability(adapter);
+ 				iavf_change_state(adapter,
+ 						  __IAVF_INIT_CONFIG_ADAPTER);
+-				netdev_unlock(adapter->netdev);
++				netdev_unlock(netdev);
+ 				goto out;
+ 			}
++		} else if ((netdev->flags & IFF_UP) &&
++			   netif_device_present(netdev) &&
++			   iavf_queue_recovery_ready(adapter) &&
++			   (adapter->current_op == VIRTCHNL_OP_UNKNOWN ||
++			    adapter->current_op == VIRTCHNL_OP_GET_STATS) &&
++			   !(adapter->aq_required & (IAVF_FLAG_AQ_GET_CONFIG |
++					    IAVF_FLAG_AQ_EXTENDED_CAPS)) &&
++			   !(adapter->flags & (IAVF_FLAG_PF_COMMS_FAILED |
++					       IAVF_FLAG_RESET_PENDING |
++					       IAVF_FLAG_RESET_NEEDED)) &&
++			   !test_bit(__IAVF_IN_REMOVE_TASK,
++				     &adapter->crit_section)) {
++			/* The netdev kept IFF_UP while the VF was down. */
++			adapter->flags |= IAVF_FLAG_QUEUES_DISABLED;
++			err = iavf_start_queues(adapter, true);
++			adapter->queue_recovery_failed = !!err;
++			if (err) {
++				adapter->queue_recovery_retry =
++					jiffies + msecs_to_jiffies(2000);
++				if (net_ratelimit())
++					netdev_err(netdev, "Failed to restart queues after VF reinitialization: %d\n",
++						   err);
++			}
+ 		}
+ 		break;
+ 	case __IAVF_RUNNING:
+ 		pairs = adapter->num_active_queues;
+-		netif_set_real_num_rx_queues(adapter->netdev, pairs);
+-		netif_set_real_num_tx_queues(adapter->netdev, pairs);
++		netif_set_real_num_rx_queues(netdev, pairs);
++		netif_set_real_num_tx_queues(netdev, pairs);
+ 		break;
+ 
+ 	default:
+@@ -2062,7 +2172,7 @@ static void iavf_finish_config(struct work_struct *work)
+ 
+ out:
+ 	if (!netdev_released)
+-		netdev_unlock(adapter->netdev);
++		netdev_unlock(netdev);
+ 	rtnl_unlock();
+ }
+ 
+@@ -2856,6 +2966,7 @@ static void iavf_init_config_adapter(struct iavf_adapter *adapter)
+ 	if (netdev->features & NETIF_F_GRO)
+ 		dev_info(&pdev->dev, "GRO is enabled\n");
+ 
++	adapter->queue_recovery_failed = false;
+ 	iavf_change_state(adapter, __IAVF_DOWN);
+ 	set_bit(__IAVF_VSI_DOWN, adapter->vsi.state);
+ 
+@@ -2901,6 +3012,7 @@ static const int IAVF_NO_RESCHED = -1;
+ static int iavf_watchdog_step(struct iavf_adapter *adapter)
+ {
+ 	struct iavf_hw *hw = &adapter->hw;
++	bool retry_add = false;
+ 	u32 reg_val;
+ 
+ 	netdev_assert_locked(adapter->netdev);
+@@ -2974,6 +3086,18 @@ static int iavf_watchdog_step(struct iavf_adapter *adapter)
+ 	case __IAVF_RESETTING:
+ 		return 2000;
+ 	case __IAVF_DOWN:
++		/* Retry failed starts and starts skipped before attach. */
++		if (netif_running(adapter->netdev) &&
++		    netif_device_present(adapter->netdev) &&
++		    iavf_queue_recovery_ready(adapter) &&
++		    !(adapter->flags & (IAVF_FLAG_PF_COMMS_FAILED |
++				IAVF_FLAG_RESET_PENDING |
++				IAVF_FLAG_RESET_NEEDED)) &&
++		    (!adapter->current_op ||
++		     adapter->current_op == VIRTCHNL_OP_GET_STATS) &&
++		    !(adapter->aq_required & ~IAVF_FLAG_AQ_REQUEST_STATS))
++			iavf_schedule_finish_config(adapter);
++		fallthrough;
+ 	case __IAVF_DOWN_PENDING:
+ 	case __IAVF_TESTING:
+ 	case __IAVF_RUNNING:
+@@ -2993,6 +3117,9 @@ static int iavf_watchdog_step(struct iavf_adapter *adapter)
+ 			if (ret && ret != -EOPNOTSUPP &&
+ 			    adapter->state == __IAVF_RUNNING)
+ 				iavf_request_stats(adapter);
++			retry_add = !ret && !adapter->current_op &&
++				    (adapter->aq_required &
++				     IAVF_FLAG_AQ_ADD_MAC_FILTER);
+ 		}
+ 		if (adapter->state == __IAVF_RUNNING)
+ 			iavf_detect_recover_hung(&adapter->vsi);
+@@ -3011,7 +3138,7 @@ static int iavf_watchdog_step(struct iavf_adapter *adapter)
+ 		iavf_schedule_reset(adapter, IAVF_FLAG_RESET_PENDING);
+ 	}
+ 
+-	return adapter->aq_required ? 20 : 2000;
++	return adapter->aq_required && !retry_add ? 20 : 2000;
+ }
+ 
+ static void iavf_watchdog_task(struct work_struct *work)
+@@ -4472,37 +4599,17 @@ static void iavf_restore_fdir_filters(struct iavf_adapter *adapter)
+ 	spin_unlock_bh(&adapter->fdir_fltr_lock);
+ }
+ 
+-/**
+- * iavf_open - Called when a network interface is made active
+- * @netdev: network interface device structure
+- *
+- * Returns 0 on success, negative value on failure
+- *
+- * The open entry point is called when a network interface is made
+- * active by the system (IFF_UP).  At this point all resources needed
+- * for transmit and receive operations are allocated, the interrupt
+- * handler is registered with the OS, the watchdog is started,
+- * and the stack is notified that the interface is ready.
+- **/
+-static int iavf_open(struct net_device *netdev)
++static int iavf_start_queues(struct iavf_adapter *adapter, bool reinit)
+ {
+-	struct iavf_adapter *adapter = netdev_priv(netdev);
++	struct net_device *netdev = adapter->netdev;
+ 	int err;
+ 
+ 	netdev_assert_locked(netdev);
+ 
+-	if (adapter->flags & IAVF_FLAG_PF_COMMS_FAILED) {
+-		dev_err(&adapter->pdev->dev, "Unable to open device due to PF driver failure.\n");
+-		return -EIO;
+-	}
+-
+-	if (adapter->state != __IAVF_DOWN)
+-		return -EBUSY;
+-
+-	if (adapter->state == __IAVF_RUNNING &&
+-	    !test_bit(__IAVF_VSI_DOWN, adapter->vsi.state)) {
+-		dev_dbg(&adapter->pdev->dev, "VF is already open.\n");
+-		return 0;
++	if (reinit) {
++		err = iavf_reinit_mac_filters(adapter);
++		if (err)
++			return err;
+ 	}
+ 
+ 	/* allocate transmit descriptors */
+@@ -4518,7 +4625,7 @@ static int iavf_open(struct net_device *netdev)
+ 	/* clear any pending interrupts, may auto mask */
+ 	err = iavf_request_traffic_irqs(adapter, netdev->name);
+ 	if (err)
+-		goto err_req_irq;
++		goto err_setup_rx;
+ 
+ 	spin_lock_bh(&adapter->mac_vlan_list_lock);
+ 	iavf_add_filter(adapter, adapter->hw.mac.addr);
+@@ -4532,11 +4639,9 @@ static int iavf_open(struct net_device *netdev)
+ 
+ 	iavf_irq_enable(adapter, true);
+ 
++	adapter->queue_recovery_failed = false;
+ 	return 0;
+ 
+-err_req_irq:
+-	iavf_down(adapter);
+-	iavf_free_traffic_irqs(adapter);
+ err_setup_rx:
+ 	iavf_free_all_rx_resources(adapter);
+ err_setup_tx:
+@@ -4545,6 +4650,35 @@ err_setup_tx:
+ 	return err;
+ }
+ 
++/**
++ * iavf_open - Called when a network interface is made active
++ * @netdev: network interface device structure
++ *
++ * Returns 0 on success, negative value on failure
++ *
++ * The open entry point is called when a network interface is made
++ * active by the system (IFF_UP).  At this point all resources needed
++ * for transmit and receive operations are allocated, the interrupt
++ * handler is registered with the OS, the watchdog is started,
++ * and the stack is notified that the interface is ready.
++ **/
++static int iavf_open(struct net_device *netdev)
++{
++	struct iavf_adapter *adapter = netdev_priv(netdev);
++
++	netdev_assert_locked(netdev);
++
++	if (adapter->flags & IAVF_FLAG_PF_COMMS_FAILED) {
++		dev_err(&adapter->pdev->dev, "Unable to open device due to PF driver failure.\n");
++		return -EIO;
++	}
++
++	if (adapter->state != __IAVF_DOWN)
++		return -EBUSY;
++
++	return iavf_start_queues(adapter, false);
++}
++
+ /**
+  * iavf_close - Disables a network interface
+  * @netdev: network interface device structure
+@@ -5518,22 +5652,27 @@ static int iavf_resume(struct device *dev_d)
+ 	pci_set_master(pdev);
+ 
+ 	rtnl_lock();
++	netdev_lock(adapter->netdev);
+ 	err = iavf_set_interrupt_capability(adapter);
+ 	if (err) {
+-		rtnl_unlock();
+ 		dev_err(&pdev->dev, "Cannot enable MSI-X interrupts.\n");
+-		return err;
++		goto out;
+ 	}
+ 	err = iavf_request_misc_irq(adapter);
+-	rtnl_unlock();
+ 	if (err) {
+ 		dev_err(&pdev->dev, "Cannot get interrupt vector.\n");
+-		return err;
++		goto out;
+ 	}
+ 
++	/* Block finish_config until the resume reset has completed. */
++	adapter->flags |= IAVF_FLAG_RESET_PENDING;
+ 	queue_work(adapter->wq, &adapter->reset_task);
+ 
+-	netif_device_attach(adapter->netdev);
++out:
++	netdev_unlock(adapter->netdev);
++	rtnl_unlock();
++	if (!err)
++		netif_device_attach(adapter->netdev);
+ 
+ 	return err;
+ }
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c b/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
+index e6b7e8f82c7c..53c73da31aa2 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
+@@ -578,7 +578,7 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
+ 	spin_lock_bh(&adapter->mac_vlan_list_lock);
+ 
+ 	list_for_each_entry(f, &adapter->mac_filter_list, list) {
+-		if (f->add)
++		if (f->add && !f->remove)
+ 			count++;
+ 	}
+ 	if (!count) {
+@@ -606,7 +606,7 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
+ 	veal->vsi_id = adapter->vsi_res->vsi_id;
+ 	veal->num_elements = count;
+ 	list_for_each_entry(f, &adapter->mac_filter_list, list) {
+-		if (f->add) {
++		if (f->add && !f->remove) {
+ 			ether_addr_copy(veal->list[i].addr, f->macaddr);
+ 			iavf_set_mac_addr_type(&veal->list[i], f);
+ 			i++;
+@@ -621,12 +621,34 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
+ 	spin_unlock_bh(&adapter->mac_vlan_list_lock);
+ 
+ 	ret = iavf_send_pf_msg(adapter, VIRTCHNL_OP_ADD_ETH_ADDR, (u8 *)veal, len);
+-	kfree(veal);
+ 	if (ret) {
+-		dev_err(&adapter->pdev->dev,
+-			"Unable to send ADD_ETH_ADDR message to PF, error %d\n", ret);
++		/* Preserve the unsent batch for recovery retries. */
++		spin_lock_bh(&adapter->mac_vlan_list_lock);
++		list_for_each_entry(f, &adapter->mac_filter_list, list) {
++			if (f->remove)
++				continue;
++			/* ndo_set_mac rolls back failed primary changes. */
++			if (f->is_primary &&
++			    !ether_addr_equal(f->macaddr,
++					      adapter->netdev->dev_addr))
++				continue;
++			for (i = 0; i < count; i++) {
++				if (ether_addr_equal(f->macaddr,
++						     veal->list[i].addr)) {
++					f->add = true;
++					adapter->aq_required |=
++						IAVF_FLAG_AQ_ADD_MAC_FILTER;
++					break;
++				}
++			}
++		}
++		spin_unlock_bh(&adapter->mac_vlan_list_lock);
++		dev_err_ratelimited(&adapter->pdev->dev,
++				    "Unable to send ADD_ETH_ADDR message to PF, error %d\n",
++				    ret);
+ 		adapter->current_op = VIRTCHNL_OP_UNKNOWN;
+ 	}
++	kfree(veal);
+ 
+ 	return ret;
+ }
+
+base-commit: be528d59ee51e34b1df4fafee5b4cb871831223c
+-- 
+2.50.1 (Apple Git-155)
+

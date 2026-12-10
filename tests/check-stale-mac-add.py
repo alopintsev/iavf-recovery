@@ -104,7 +104,7 @@ int main(void){
  for(int i=1;i<=15;i++)join_group(i); sync_mode();
  assert(!iavf_add_ether_addrs(&a));complete();assert(vf.num_mac==17 && cfg_calls==15);
  struct netdev_hw_addr *x=join_group(18);sync_mode();send_error=1;
- assert(iavf_add_ether_addrs(&a)==-EIO && !table[18] && !a.current_op && !a.aq_required);
+ assert(iavf_add_ether_addrs(&a)==-EIO && !table[18] && !a.current_op);
  int retry_x=iavf_find_filter(&a,x->addr)->add;
  x->refcount--;struct netdev_hw_addr *y=join_group(19);sync_mode();
  assert(a.aq_required==(IAVF_FLAG_AQ_ADD_MAC_FILTER|IAVF_FLAG_AQ_DEL_MAC_FILTER));

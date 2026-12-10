@@ -19,8 +19,8 @@ to the base; the snapshot identifier need not be available from the net remote.
 
 All 63 recovery cases, ten finish-config cases and two added normal-operation
 checks pass on the final source with ASan/UBSan and no sanitizer diagnostics.
-The [README commands](../README.md#run-the-c-regressions) use the supplied
-scripts and pinned public source context.
+The [historical reproduction commands](../tests/v3/README.md) use the frozen
+v3 scripts and pinned public source context.
 
 The recovery suite exercises current primary/UC/MC replay, pending DEL and stale
 ADD state, core address-list synchronization, partial allocation failures,

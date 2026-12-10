@@ -30,6 +30,13 @@ PRELUDE = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
+/* Test clock uses HZ=1000. Match Linux's unsigned subtraction before the
+ * signed wrap-safe comparison in time_after_eq().
+ */
+static unsigned long jiffies;
+#define msecs_to_jiffies(ms) ((unsigned long)(ms))
+#define time_after_eq(a,b) ((long)((a) - (b)) >= 0)
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct list_head { struct list_head *next, *prev; };
@@ -70,6 +77,7 @@ struct iavf_adapter {
  struct work_struct finish_config,reset_task;
  struct net_device *netdev; struct pci_dev *pdev;struct iavf_hw hw;
  unsigned long flags,crit_section;u64 aq_required;int state,last_state,num_active_queues,current_op,aq_wait_count;
+ unsigned long queue_recovery_retry;bool queue_recovery_failed;
  int mac_vlan_list_lock,cloud_filter_list_lock,num_vlan_filters,num_cloud_filters,num_msix_vectors,down_waitqueue;
  struct list_head mac_filter_list,vlan_filter_list,cloud_filter_list;
  struct { unsigned long state[1]; } vsi;

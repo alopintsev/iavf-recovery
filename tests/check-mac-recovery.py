@@ -83,6 +83,7 @@ static int __dev_mc_sync(struct net_device *d,int (*sync)(struct net_device *,co
 
 CASES = r'''
 static void init(void) {
+ jiffies=0;
  memset(&a,0,sizeof(a));memset(&dev,0,sizeof(dev));memset(vectors,0,sizeof(vectors));
  memset(irq_owned,0,sizeof(irq_owned));memset(pf,0,sizeof(pf));memset(adds,0,sizeof(adds));memset(dels,0,sizeof(dels));
  rtnl_held=netdev_held=addr_held=finish_pending=reset_pending=tx_alloc=rx_alloc=false;
@@ -117,6 +118,7 @@ static void drain(void) {
  }
 }
 static void tick(void) {
+ jiffies+=2000;
  drain();a.aq_required=0;netdev_held=true;iavf_watchdog_step(&a);netdev_held=false;
  if(finish_pending){finish_pending=false;iavf_finish_config(&a.finish_config);}drain();
 }
@@ -183,7 +185,7 @@ int main(void) {
 
  init();desired(0);h=desired(2);sync_lists();drain();desired(1);fail_mac_at=mac_allocations+1;
  iavf_finish_config(&a.finish_config);h->refcount--;sync_lists();a.aq_required=0;
- fail_mac_at=0;iavf_finish_config(&a.finish_config);drain();
+ jiffies+=2000;fail_mac_at=0;iavf_finish_config(&a.finish_config);drain();
  CHECK("pending DEL survives a prior acknowledged filter's replay flag",!pf[2]&&dels[2]==1&&pf[1]);discard();
 
  init();h=desired(2);sync_lists();drain();h->refcount--;sync_lists();desired(1);
@@ -226,7 +228,8 @@ def build(source, core, virt):
                     'iavf_request_traffic_irqs','iavf_free_traffic_irqs','iavf_reinit_mac_filters',
                     'iavf_start_queues','iavf_open','iavf_finish_config','iavf_watchdog_step','iavf_configure',
                     'iavf_disable_vf','iavf_resume']
-    bodies = '\n\n'.join(extract(source,n) for n in driver_names)
+    bodies = extract(source, 'iavf_queue_recovery_ready', optional=True) + '\n'
+    bodies += '\n\n'.join(extract(source,n) for n in driver_names)
     senders = '\n\n'.join(extract(virt,n) for n in ['iavf_add_ether_addrs','iavf_del_ether_addrs','iavf_mac_add_ok'])
     flags = sorted(set(re.findall(r'\bIAVF_FLAG_\w+',bodies+senders)))
     defines = '\n'.join(f'#define {name} (1ULL << {i})' for i,name in enumerate(flags))

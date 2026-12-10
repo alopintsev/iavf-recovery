@@ -1,120 +1,80 @@
 # iavf queue recovery after a failed VF reset
 
-This repository contains a proposed Linux `iavf` fix and its regression tools.
 After Admin Queue initialization fails during a VF reset, the registered
 interface can retain `IFF_UP` after subsequent initialization while its data
-queues stay closed. The patch restarts those queues and retries failed
-preparation through the existing watchdog.
+queues stay closed. This proposed Linux `iavf` patch restarts those queues and
+uses the watchdog to retry failed preparation and startup. It restores current
+primary, unicast and multicast MAC filters and preserves pending deletes.
 
-## Current candidate: v3
+## Current candidate v4
 
-- [Patch v3](patches/v3/0001-iavf-restore-queues-after-failed-VF-reset.patch)
-- [Recovery regressions: 63 C cases](tests/check-v3-regressions.py)
-- [Finish-config regressions: 10 C cases](tests/check-finish-config.py)
-- [Stale MAC ADD regression](tests/check-stale-mac-add.py) and [IRQ-affinity regression](tests/check-irq-affinity.py)
-- [Validation results and limits](docs/validation-v3.md)
+- [Patch v4](patches/v4/0001-iavf-restore-queues-after-failed-VF-reset.patch)
+- [Source regression runner](tests/check-v4-regressions.py)
+- [Validation results, source hashes and limits](docs/validation-v4.md)
 
-Base: net `be528d59ee51e34b1df4fafee5b4cb871831223c`.
-The final source snapshot is `72d383ac67a5fe991295ea05af8d20373bd05859`;
-apply the supplied patch to the base to reproduce it.
+The patch is based on net `be528d59ee51e34b1df4fafee5b4cb871831223c`.
+The tested source snapshot is `fc48da29e7ac8ca4749b4d885abbe1d1cfd68be9`.
 
-V3 prepares current primary/UC/MC addresses before allocating queues, preserves
-pending MAC DEL, and retries failed preparation and queue startup. It retries
-a restart skipped before resume attaches the netdev, serializes resume reset
-intent, and gives partial traffic-IRQ unwind one owner. The final corrections
-exclude pending-delete filters from both MAC ADD loops and detach the NAPI IRQ
-notifier before freeing each acquired IRQ during a partial request failure.
-
-Recovery uses the existing periodic watchdog: retries have no attempt limit or
-exponential backoff, use the idle 2000 ms interval, and rate-limit
-restart/recovery and ADD-send messages. Other existing allocation and IRQ diagnostics can repeat on each
-retry. This does not put a time bound on all work performed under RTNL.
-
-Scope is queue recovery and current primary/UC/MC replay. Complete restoration
-of VLAN, ADq, cloud or FDIR configuration is not promised. The original PF reset
-trigger is unknown. This repository does not imply public submission of v3 or
-upstream acceptance. Fault injection is separate from the proposed fix.
+V4 binds each NAPI instance to its traffic IRQ after `request_irq()` succeeds.
+After a failed queue start, both the watchdog and the finish worker honor a
+2000 ms retry interval. A local MAC ADD send failure re-arms ADD only for
+eligible filters from the unsent batch. The queue interval applies to queue
+recovery. MAC ADD retries can still follow other Admin Queue work.
 
 ## Run the C regressions
 
-Use Python 3 and a GNU C11 compiler with AddressSanitizer and
-UndefinedBehaviorSanitizer support. These checks compile extracted source with
-stubs; they do not load modules, change an interface or require root.
-
-Obtain a net source checkout at the pinned base, then apply the patch:
+Use Python 3, Git and a GNU C11-capable compiler with AddressSanitizer and
+UndefinedBehaviorSanitizer support. The tests compile extracted source with
+userspace stubs and run without root. Run from this repository's root with an
+unused `../linux-net-v4` path.
 
 ```sh
-patches=$PWD
+patch_repo=$PWD
 base=be528d59ee51e34b1df4fafee5b4cb871831223c
-git init ../linux-net
-git -C ../linux-net remote add origin \
+git init ../linux-net-v4
+git -C ../linux-net-v4 remote add origin \
   https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git
-git -C ../linux-net fetch --depth 1 origin "$base"
-git -C ../linux-net checkout --detach FETCH_HEAD
-driver=../linux-net/drivers/net/ethernet/intel/iavf/iavf_main.c
+git -C ../linux-net-v4 fetch --depth 1 origin "$base"
+git -C ../linux-net-v4 checkout --detach FETCH_HEAD
+git -C ../linux-net-v4 am \
+  "$patch_repo/patches/v4/0001-iavf-restore-queues-after-failed-VF-reset.patch"
 
-# Baseline: seven PASS and three FAIL, exit 1.
-python3 tests/check-finish-config.py "$driver"
-
-# Both normal-operation checks also pass on this baseline.
-python3 tests/check-stale-mac-add.py --kernel-context ../linux-net --sanitizers
-python3 tests/check-irq-affinity.py --kernel-context ../linux-net --sanitizers
-
-git -C ../linux-net am \
-  "$patches/patches/v3/0001-iavf-restore-queues-after-failed-VF-reset.patch"
-
-# Patched: 63 recovery cases, ten finish-config cases, and both new checks pass.
-python3 tests/check-v3-regressions.py --kernel-context ../linux-net
-python3 tests/check-finish-config.py "$driver"
-python3 tests/check-stale-mac-add.py --kernel-context ../linux-net --sanitizers
-python3 tests/check-irq-affinity.py --kernel-context ../linux-net --sanitizers
+scratch=$(mktemp -d)
+python3 tests/check-v4-regressions.py \
+  --kernel-context ../linux-net-v4 --revision HEAD \
+  --work-dir "$scratch/c" --output-dir "$scratch/reports"
 ```
 
-The 63-case wrapper always enables ASan and UBSan; it has no `--sanitizers`
-option. Keep its adjacent `check-mac-recovery.py` and `kernel_stubs.py` files.
-`--keep-c FILE` saves generated C and `--json FILE` saves results for that
-wrapper and the two new checks. The new checks also accept `--revision REF` to
-read immutable objects in the supplied kernel checkout; omit it to test the
-working tree. The 63-case suite targets the patched source and need not run on
-the unpatched base, which lacks recovery helpers.
+The expected result is 104 passes with no sanitizer diagnostics. The runner
+saves generated C, individual suite results and `v4-summary.json`. Use `--cc`
+to select a compiler. Omit `--revision` to test the kernel working tree.
 
-The MAC check compiles driver/core synchronization, virtchnl sender and ICE
-admission functions. It replaces an unsent ADD with another multicast address
-at a bounded PF filter quota. The IRQ check calls the exact
-`napi_restore_config` boundary after partial IRQ-request failure and retry.
-Both use bounded userspace API/PF/IRQ stubs, not live hardware or concurrency.
-See [validation limits](docs/validation-v3.md#limits).
+## Validation through 10 December 2026
 
-## Validation status, 8 December 2026
+The native net source passed 104 source-extraction cases and iavf-only builds
+with two x86 configurations. The tested Ubuntu 7.0.0-38-generic backport passed
+34 source-extraction cases and the module ABI checks. In an Intel X722 VF lab
+A/B, the backport recovered carrier and IPv6 traffic after an injected
+post-reset Admin Queue initialization failure. The baseline stayed without
+carrier during the 30-second observation window.
 
-The final source passes 63 recovery cases, ten finish-config cases and both
-new regression checks with ASan/UBSan. Native iavf-only builds pass using the
-prior x86 allmodconfig and allyesconfig configurations. Matching Ubuntu
-7.0.0-38-generic clean/lab backports build and match imported symbol CRCs.
-Hardware A/B on an Intel X722 VF in a lab SR-IOV guest recovers after an
-injected post-reset Admin Queue -53 with the fix; the baseline stays without
-carrier for the 30-second observation window. Normal ring-resize resets pass
-on both variants.
-
-The clean final backport was then loaded temporarily. The one-hour follow-up
-passed at 13:50 MSK on 8 December, 62m46s after A/B completion: the expected
-module and boot remained present, carrier and `IFF_UP` were set, traffic grew,
-and the checked error/drop counters were zero. This snapshot plus journal
-check does not prove uninterrupted availability or exclude hidden historical
-packet drops. See [the v3 validation record](docs/validation-v3.md) for the
-observations, exact source hashes and build/runtime limits.
+A follow-up 15 hours and 11 minutes after A/B found the same boot still running
+the temporarily loaded clean Ubuntu backport, with carrier, increasing traffic
+counters, zero checked error/drop counters and no new matching kernel journal
+messages. The snapshot and journal provide evidence at that observation point.
+See the [v4 validation record](docs/validation-v4.md) for what each check covers.
 
 ## Historical files
 
-[V2 patch](patches/v2/0001-iavf-restore-queues-after-failed-VF-reset.patch) and
-[v2 validation](docs/validation-v2.md) remain historical records; the exact
-historical scripts are preserved in [tests/v2/](tests/v2/). The
-[lab hook and hardware test instructions](lab/README.md) cover the shared
-one-shot hook used for both v2 and corrected v3. Its application to the final
-v3 source was checked.
+- [V3 patch](patches/v3/0001-iavf-restore-queues-after-failed-VF-reset.patch),
+  [validation](docs/validation-v3.md) and [frozen tests](tests/v3/README.md).
+- [V2 patch](patches/v2/0001-iavf-restore-queues-after-failed-VF-reset.patch),
+  [validation](docs/validation-v2.md) and [frozen tests](tests/v2/).
+- [Lab hook and hardware test instructions](lab/README.md). The one-shot lab
+  hook is separate from the proposed fix.
 
 The root `0001-iavf-reset-fault-injection.patch`,
 `0002-iavf-restore-queues-after-reinit.patch`, `check-iavf-finish-config.py` and
-`iavf-reset-regression.py` are the original v1 work and remain for history.
-The old hook uses kernel function error injection; the later lab hook uses a
-one-shot module parameter.
+`iavf-reset-regression.py` are the original v1 work. The original hook uses
+kernel function error injection. The later lab hook uses a one-shot module
+parameter.
