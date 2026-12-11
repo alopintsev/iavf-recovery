@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-11",
+  "base": "be528d59ee51e34b1df4fafee5b4cb871831223c",
+  "sent_v4_revision": "fc48da29e7ac8ca4749b4d885abbe1d1cfd68be9",
+  "source_sha256": {
+    "drivers/net/ethernet/intel/iavf/iavf.h": "a7002156b9e4e336b1221c22fcee574f7c03bd21c903db70acc5fb5917c37b5f",
+    "drivers/net/ethernet/intel/iavf/iavf_main.c": "87e84ec13473e378e5240f5f137b43d68b4a3ab578e73c1f4963389d81efdede",
+    "drivers/net/ethernet/intel/iavf/iavf_virtchnl.c": "42420bd15f559137ed4e4a62a32c2bc2624bdc830b367b3cf1b54b3491e7e377"
+  },
+  "driver_diff_sha256": "9d4de23f200d6da33503b542271a1c59fe1b3f487ca66769ad852d8074ef1b5a",
+  "mail_patch_sha256": "0077ab5cad9ba640db81c052696542257ea6b39391612bafb54e4214a749558e",
+  "delta_sha256": "0115aa28368ba59219e7067abcb9d85a37bcd40735d8f29384066b4035d093b4",
+  "harness_sha256": {
+    "check-finish-config.py": "d62f823d73594243f8e119a5354670a7fdbc34677a226e1d93007acdedaf7387",
+    "check-irq-affinity.py": "ab23e808a3ad146414985dfd0840988268769c4c3e32fe5da627e0db44c5bb4c",
+    "check-mac-add-retry.py": "515eb9f537f540381a6a4d01e43b23d1f49f890e00b55914f8734e2b1933be88",
+    "check-mac-recovery.py": "95bce5ad91960e125e8b96728191d08be60e4816dadb551c3379f6f61439b791",
+    "check-stale-mac-add.py": "75d4ec3f5dae23ed6669a449e3287e8023863d223737a56ddcebaa07fe189722",
+    "check-v3-regressions.py": "4fe7ff1caf4787ce7398d1ceb2bd73432f4882ac75a2aee66943f6dccc80d3a2",
+    "check-v4-regressions.py": "6ddb1c9fd0a42ea5d0e5eab5c91def7273dfbc610366a6d2ee3b25c781062efe",
+    "check-v5-regressions.py": "f63d60c28bed9325cfe760dbebe1209e8906e0968f15679fa6574dd712dcfa16",
+    "kernel_stubs.py": "4c0f6b5e8953a9e3d7f516760b3ac5833238e8d9b81e0ddc25345079641f8c14"
+  },
+  "userspace_regressions": {
+    "compiler": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "sanitizers": [
+      "AddressSanitizer",
+      "UndefinedBehaviorSanitizer"
+    ],
+    "v4": {
+      "passes": 109,
+      "expected_failed_assertions": 9,
+      "expected_failed_assertions_names": [
+        "FAIL async failure rearms the hardware primary while dev_addr still differs",
+        "FAIL async retry sends PRIMARY and its ACK synchronizes dev_addr",
+        "FAIL async local failure rearms and reclassifies the stale UC",
+        "FAIL retry carries valid PRIMARY and EXTRA types on the wire",
+        "FAIL retry ACK handles the UC without promoting it",
+        "FAIL synchronous failure excludes the requested address even when it equals dev_addr",
+        "FAIL synchronous error classifies an eligible member as the restored primary",
+        "FAIL synchronous error preserves and reclassifies another failed batch member",
+        "FAIL synchronous rollback replays the surviving PRIMARY and EXTRA on the wire"
+      ]
+    },
+    "v5": {
+      "passes": 118,
+      "failed_assertions": 0
+    },
+    "previous_assertions_pass_on_both": 104,
+    "sanitizer_diagnostics": false,
+    "scope": "Extracted C functions with kernel/PF stubs; retry state and serialized PRIMARY/EXTRA types."
+  },
+  "native_builds": {
+    "compiler": "x86_64-linux-gnu-gcc-13 (Ubuntu 13.4.0-10ubuntu1) 13.4.0",
+    "configurations": [
+      "allmodconfig",
+      "allyesconfig"
+    ],
+    "scope": "iavf-only builds; W=1 and -Werror for changed C objects",
+    "driver_warnings": 0
+  },
+  "boot_and_bind": {
+    "running_kernel": "7.4.0-rc5-iavf-ab1-261211",
+    "clean_module_sha256": "af32734c99aac800be86faab974ebfdae69326fabdbf6719a2b5d411869ab04e",
+    "loaded_module_srcversion": "564AD9E29D1DDE29F65B37F",
+    "pci_family": "8086:1889",
+    "test_vf_administratively_up": false,
+    "scope": "Kernel boot and driver binding only"
+  },
+  "limits": [
+    "Native MAC retry and packet recovery have not been tested on hardware.",
+    "Mock PF ACKs do not establish hardware filter programming, concurrency or real kernel allocation failure behavior.",
+    "Earlier Ubuntu-backport hardware A/B covered queue restart and uses a different primary-MAC API.",
+    "No complete VLAN/FDIR/promiscuous-state replay, exponential backoff or retry cap is added."
+  ],
+  "submission_status": "V5 candidate published for inspection; not submitted by email."
+}

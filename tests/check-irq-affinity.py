@@ -61,7 +61,9 @@ static bool irq_settings_is_per_cpu_devid(struct irq_desc *d){(void)d;return fal
 static void cpumask_copy(cpumask_t *d,const cpumask_t *s){*d=*s;}
 static int irq_set_affinity(int irq,const cpumask_t *mask){
  struct irq_desc *d=irq_to_desc(irq);if(!d)return -EINVAL;d->affinity=mask->bits;
- if(d->affinity_notify)d->affinity_notify->notify(d->affinity_notify,mask);return 0;
+ if(d->affinity_notify)
+  d->affinity_notify->notify(d->affinity_notify,mask);
+ return 0;
 }
 static struct irqaction *__free_irq(struct irq_desc *d,void *id){
  struct irqaction *action=d->action;if(!action||action->dev_id!=id){bad_irq++;return NULL;}

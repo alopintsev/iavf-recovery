@@ -221,7 +221,9 @@ MORE_CASES = r'''
  CHECK("persistent split-batch send failure does not create a 20ms retry loop",delayed&&(a.aq_required&IAVF_FLAG_AQ_ADD_MAC_FILTER)&&iavf_find_filter(&a,addresses[0])->add&&iavf_find_filter(&a,addresses[1])->add);
  send_error=0;aq_capacity=4096;
  netdev_held=true;iavf_watchdog_step(&a);netdev_held=false;
- if(a.current_op==VIRTCHNL_OP_ADD_ETH_ADDR)iavf_mac_add_ok(&a);a.current_op=0;
+ if(a.current_op==VIRTCHNL_OP_ADD_ETH_ADDR)
+  iavf_mac_add_ok(&a);
+ a.current_op=0;
  CHECK("split-batch retry still makes progress when transport recovers",pf[0]&&pf[1]&&!(a.aq_required&IAVF_FLAG_AQ_ADD_MAC_FILTER));discard();
 
  init();desired(0);desired(1);sync_lists();a.state=__IAVF_RUNNING;
@@ -278,16 +280,22 @@ def build(source, core, virt, header):
 struct sockaddr { unsigned char sa_data[14]; };
 static bool is_valid_ether_addr(const u8 *p) { return p[0]==2; }
 static void iavf_schedule_aq_request(struct iavf_adapter *p,u64 flags) { p->aq_required|=flags; }
-static int iavf_set_mac_sync(struct iavf_adapter *p,const u8 *addr) { (void)addr;return iavf_add_ether_addrs(p); }
 '''
+    sync_call = m['mac_add_call'](virt, 'p', rollback='addr')
+    caller_helpers += (
+        'static int iavf_set_mac_sync(struct iavf_adapter *p,const u8 *addr) '
+        f'{{ (void)addr;return {sync_call}; }}\n'
+    )
     caller_helpers += m['extract'](source,'iavf_replace_primary_mac')+'\n'+m['extract'](source,'iavf_set_mac')
     g['CASES'] = m['extract'](virt, 'iavf_mac_add_reject') + '\n' + caller_helpers + '\n' + cases
     code = m['build'](source, core, virt)
+    sender_decl = m['extract'](virt, 'iavf_add_ether_addrs').split('{', 1)[0].rstrip()
     code = code.replace('static int iavf_process_aq_command(',
-        'int iavf_add_ether_addrs(struct iavf_adapter *p);\nstatic int iavf_process_aq_command(',1)
+        sender_decl + ';\nstatic int iavf_process_aq_command(',1)
+    aq_call = m['mac_add_call'](virt, 'p')
     code = code.replace('p->aq_required=0;return -EOPNOTSUPP;',
         'if(p->aq_required&IAVF_FLAG_AQ_EXTENDED_CAPS){u64 bits=p->aq_required&IAVF_FLAG_AQ_EXTENDED_CAPS;p->aq_required&=~(bits&-bits);return -EOPNOTSUPP;}'
-        'if(p->aq_required&IAVF_FLAG_AQ_ADD_MAC_FILTER){iavf_add_ether_addrs(p);return 0;}'
+        f'if(p->aq_required&IAVF_FLAG_AQ_ADD_MAC_FILTER){{{aq_call};return 0;}}'
         'if(p->aq_required&IAVF_FLAG_AQ_REQUEST_STATS){p->aq_required&=~IAVF_FLAG_AQ_REQUEST_STATS;'
         'p->current_op=VIRTCHNL_OP_GET_STATS;return 0;}p->aq_required=0;return -EOPNOTSUPP;',1)
     original = re.search(r'static const u8 addresses\[6\]\[6\]=([^;]+);', code)

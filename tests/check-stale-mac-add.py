@@ -14,7 +14,7 @@ import re
 import subprocess
 import tempfile
 
-from kernel_stubs import function, PRELUDE
+from kernel_stubs import function, mac_add_call, PRELUDE
 
 COMMON = r'''
 #include <assert.h>
@@ -161,7 +161,8 @@ def build(inputs):
     if len(branches) != 2 or 'AQ_ADD_MAC_FILTER' not in branches[0]:
         raise ValueError('unsupported MAC command dispatch order')
     emitted.extend(['static int one_aq(struct iavf_adapter *adapter){',
-                    *branches, 'return -1;}', CASE])
+                    *branches, 'return -1;}',
+                    CASE.replace('iavf_add_ether_addrs(&a)', mac_add_call(v, '&a'))])
     return '\n'.join(emitted)
 
 

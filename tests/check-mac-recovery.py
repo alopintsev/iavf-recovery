@@ -15,6 +15,7 @@ import tempfile
 
 OLD = runpy.run_path(str(Path(__file__).with_name('kernel_stubs.py')))
 extract = OLD['function']
+mac_add_call = OLD['mac_add_call']
 
 EXTRA = r'''
 static int mac_allocations, fail_mac_at;
@@ -211,7 +212,10 @@ int main(void) {
  dev.present=true;tick();CHECK("watchdog retries after device attach",a.state==__IAVF_RUNNING);discard();
  for(int guard=0;guard<5;guard++) {
   init();if(guard==0)dev.flags=0;if(guard==1)a.flags=IAVF_FLAG_RESET_PENDING;
-  if(guard==2)a.flags=IAVF_FLAG_RESET_NEEDED;if(guard==3)a.flags=IAVF_FLAG_PF_COMMS_FAILED;
+  if(guard==2)
+   a.flags=IAVF_FLAG_RESET_NEEDED;
+  if(guard==3)
+   a.flags=IAVF_FLAG_PF_COMMS_FAILED;
   if(guard==4)a.crit_section=1UL<<__IAVF_IN_REMOVE_TASK;
   tick();CHECK("watchdog respects administrative reset PF remove guards",starts==0);discard();
  }
@@ -244,7 +248,7 @@ def build(source, core, virt):
     old_addresses = re.search(r'static const u8 addresses\[3\]\[6\]=[^;]+;',p)[0]
     p = p.replace(old_addresses,'static const u8 addresses[6][6]={{2,0,0,0,0,1},{2,0,0,0,0,2},{1,0,0,0,0,3},{2,0,0,0,0,4},{1,0,0,0,0,5},{1,0,0,0,0,6}};')
     core_bodies='\n\n'.join(extract(core,n) for n in ['__hw_addr_sync_dev','__hw_addr_unsync_dev'])
-    cases = CASES
+    cases = CASES.replace('iavf_add_ether_addrs(&a)', mac_add_call(virt, '&a'))
     if 'struct netdev_hw_addr_list' not in extract(source,'iavf_set_rx_mode'):
         cases = cases.replace('iavf_set_rx_mode(&dev,&dev.uc,&dev.mc);','iavf_set_rx_mode(&dev);')
     return defines+'\n'+p+EXTRA+core_bodies+WRAPPERS+bodies+senders+cases

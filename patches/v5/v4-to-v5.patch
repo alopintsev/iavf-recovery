@@ -1,0 +1,83 @@
+diff --git a/drivers/net/ethernet/intel/iavf/iavf.h b/drivers/net/ethernet/intel/iavf/iavf.h
+index cd111385dc38..5f78d16916bb 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf.h
++++ b/drivers/net/ethernet/intel/iavf/iavf.h
+@@ -589,7 +589,7 @@ void iavf_configure_queues(struct iavf_adapter *adapter);
+ void iavf_enable_queues(struct iavf_adapter *adapter);
+ void iavf_disable_queues(struct iavf_adapter *adapter);
+ void iavf_map_queues(struct iavf_adapter *adapter);
+-int iavf_add_ether_addrs(struct iavf_adapter *adapter);
++int iavf_add_ether_addrs(struct iavf_adapter *adapter, const u8 *rollback_mac);
+ void iavf_del_ether_addrs(struct iavf_adapter *adapter);
+ void iavf_mac_add_reject(struct iavf_adapter *adapter);
+ void iavf_add_vlans(struct iavf_adapter *adapter);
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/intel/iavf/iavf_main.c
+index 260569ac7809..f760913d17a7 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_main.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_main.c
+@@ -1078,7 +1078,7 @@ static int iavf_set_mac_sync(struct iavf_adapter *adapter, const u8 *addr)
+ 	if (!event.msg_buf)
+ 		return -ENOMEM;
+ 
+-	ret = iavf_add_ether_addrs(adapter);
++	ret = iavf_add_ether_addrs(adapter, addr);
+ 	if (ret)
+ 		goto out;
+ 
+@@ -2216,7 +2216,7 @@ static int iavf_process_aq_command(struct iavf_adapter *adapter)
+ 	}
+ 
+ 	if (adapter->aq_required & IAVF_FLAG_AQ_ADD_MAC_FILTER) {
+-		iavf_add_ether_addrs(adapter);
++		iavf_add_ether_addrs(adapter, NULL);
+ 		return 0;
+ 	}
+ 
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c b/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
+index 53c73da31aa2..53fdd2fbf30e 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_virtchnl.c
+@@ -554,12 +554,13 @@ iavf_set_mac_addr_type(struct virtchnl_ether_addr *virtchnl_ether_addr,
+ /**
+  * iavf_add_ether_addrs
+  * @adapter: adapter structure
++ * @rollback_mac: synchronous MAC-change address to exclude on error, or NULL
+  *
+  * Request that the PF add one or more addresses to our filters.
+  *
+  * Return: 0 on success, negative on failure
+  */
+-int iavf_add_ether_addrs(struct iavf_adapter *adapter)
++int iavf_add_ether_addrs(struct iavf_adapter *adapter, const u8 *rollback_mac)
+ {
+ 	struct virtchnl_ether_addr_list *veal;
+ 	struct iavf_mac_filter *f;
+@@ -622,19 +623,24 @@ int iavf_add_ether_addrs(struct iavf_adapter *adapter)
+ 
+ 	ret = iavf_send_pf_msg(adapter, VIRTCHNL_OP_ADD_ETH_ADDR, (u8 *)veal, len);
+ 	if (ret) {
++		const u8 *primary_mac = rollback_mac ?
++			adapter->netdev->dev_addr : adapter->hw.mac.addr;
++
+ 		/* Preserve the unsent batch for recovery retries. */
+ 		spin_lock_bh(&adapter->mac_vlan_list_lock);
+ 		list_for_each_entry(f, &adapter->mac_filter_list, list) {
+ 			if (f->remove)
+ 				continue;
+-			/* ndo_set_mac rolls back failed primary changes. */
+-			if (f->is_primary &&
+-			    !ether_addr_equal(f->macaddr,
+-					      adapter->netdev->dev_addr))
++			/* The caller will roll back this address. */
++			if (rollback_mac &&
++			    ether_addr_equal(f->macaddr, rollback_mac))
+ 				continue;
+ 			for (i = 0; i < count; i++) {
+ 				if (ether_addr_equal(f->macaddr,
+ 						     veal->list[i].addr)) {
++					f->is_primary =
++						ether_addr_equal(f->macaddr,
++								 primary_mac);
+ 					f->add = true;
+ 					adapter->aq_required |=
+ 						IAVF_FLAG_AQ_ADD_MAC_FILTER;

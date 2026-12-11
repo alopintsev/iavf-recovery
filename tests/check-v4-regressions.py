@@ -13,12 +13,12 @@ HERE = Path(__file__).resolve().parent
 DRIVER = 'drivers/net/ethernet/intel/iavf/iavf_main.c'
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(additional_suites=(), additional_sources=(), label='v4', description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--kernel-context', type=Path, required=True)
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--label', default='v4', help='prefix for C files and JSON reports')
+    parser.add_argument('--label', default=label, help='prefix for C files and JSON reports')
     parser.add_argument('--revision', help='read sources from this exact Git revision')
     parser.add_argument('--cc', default='cc')
     args = parser.parse_args()
@@ -44,6 +44,7 @@ def main():
         ('finish', 'check-finish-config.py', [str(main_source), '--sanitizers']),
         ('stale', 'check-stale-mac-add.py', [*source_args, '--sanitizers']),
     ]
+    suites.extend((key, script, source_args) for key, script in additional_suites)
     results = {}
     summary = output / f'{args.label}-summary.json'
     summary.unlink(missing_ok=True)
@@ -67,7 +68,7 @@ def main():
             'passed': bool(report) and result.returncode == 0 and not diagnostics,
         }
 
-    sources = [Path(__file__), HERE / 'kernel_stubs.py',
+    sources = [Path(__file__), HERE / 'kernel_stubs.py', *additional_sources,
                *(HERE / script for _, script, _ in suites)]
     passed = all(result['passed'] for result in results.values())
     report = {

@@ -1,80 +1,91 @@
 # iavf queue recovery after a failed VF reset
 
 After Admin Queue initialization fails during a VF reset, the registered
-interface can retain `IFF_UP` after subsequent initialization while its data
-queues stay closed. This proposed Linux `iavf` patch restarts those queues and
-uses the watchdog to retry failed preparation and startup. It restores current
-primary, unicast and multicast MAC filters and preserves pending deletes.
+interface can retain `IFF_UP` while its data queues stay closed. This proposed
+Linux `iavf` patch restarts those queues and uses the watchdog to retry failed
+preparation and startup. It reconciles current primary, unicast and multicast
+MAC filters and preserves pending deletes.
 
-## Current candidate v4
+## Current candidate v5
 
-- [Patch v4](patches/v4/0001-iavf-restore-queues-after-failed-VF-reset.patch)
-- [Source regression runner](tests/check-v4-regressions.py)
-- [Validation results, source hashes and limits](docs/validation-v4.md)
+- [Full v5 patch](patches/v5/0001-iavf-restore-queues-after-failed-VF-reset.patch)
+- [V4 to v5 delta](patches/v5/v4-to-v5.patch)
+- [Source regression runner](tests/check-v5-regressions.py)
+- [Validation, source hashes and limits](docs/validation-v5.md)
+- [Machine-readable validation summary](validation/v5/results.json)
 
-The patch is based on net `be528d59ee51e34b1df4fafee5b4cb871831223c`.
-The tested source snapshot is `fc48da29e7ac8ca4749b4d885abbe1d1cfd68be9`.
+V5 is an upstream draft published for inspection. It has not been submitted by
+email. The net base remains `be528d59ee51e34b1df4fafee5b4cb871831223c`.
+The patch and source SHA-256 values identify the tested candidate; the zero
+commit identifier in the mail draft does not identify a kernel commit.
 
-V4 binds each NAPI instance to its traffic IRQ after `request_irq()` succeeds.
-After a failed queue start, both the watchdog and the finish worker honor a
-2000 ms retry interval. A local MAC ADD send failure re-arms ADD only for
-eligible filters from the unsent batch. The queue interval applies to queue
-recovery. MAC ADD retries can still follow other Admin Queue work.
+V5 makes MAC ADD retry context explicit. The synchronous MAC-change caller
+passes the exact address it will roll back; the normal AQ dispatcher passes
+`NULL`. A temporary difference between `hw.mac.addr` and `dev_addr` therefore
+does not suppress an ordinary retry. Eligible entries restored from the failed
+batch receive the appropriate PRIMARY/EXTRA type. Pending deletes, the exact
+rollback address and unrelated entries retain their existing handling.
+
+The shared queue-start sequence, NAPI/IRQ binding and fixed 2000 ms queue
+recovery interval are carried forward from v4. V5 does not add complete
+VLAN/FDIR/promiscuous-state replay, exponential backoff or a retry cap.
 
 ## Run the C regressions
 
-Use Python 3, Git and a GNU C11-capable compiler with AddressSanitizer and
-UndefinedBehaviorSanitizer support. The tests compile extracted source with
-userspace stubs and run without root. Run from this repository's root with an
-unused `../linux-net-v4` path.
+Use Python 3, Git and a GNU C11 compiler with AddressSanitizer and
+UndefinedBehaviorSanitizer support. The tests compile extracted functions with
+userspace kernel/PF stubs. They do not need root or access to a network device.
+Run from this repository's root with an unused `../linux-net-v5` path.
 
 ```sh
 patch_repo=$PWD
 base=be528d59ee51e34b1df4fafee5b4cb871831223c
-git init ../linux-net-v4
-git -C ../linux-net-v4 remote add origin \
+git init ../linux-net-v5
+git -C ../linux-net-v5 remote add origin \
   https://git.kernel.org/pub/scm/linux/kernel/git/netdev/net.git
-git -C ../linux-net-v4 fetch --depth 1 origin "$base"
-git -C ../linux-net-v4 checkout --detach FETCH_HEAD
-git -C ../linux-net-v4 am \
-  "$patch_repo/patches/v4/0001-iavf-restore-queues-after-failed-VF-reset.patch"
+git -C ../linux-net-v5 fetch --depth 1 origin "$base"
+git -C ../linux-net-v5 checkout --detach FETCH_HEAD
+git -C ../linux-net-v5 am \
+  "$patch_repo/patches/v5/0001-iavf-restore-queues-after-failed-VF-reset.patch"
 
 scratch=$(mktemp -d)
-python3 tests/check-v4-regressions.py \
-  --kernel-context ../linux-net-v4 --revision HEAD \
+python3 tests/check-v5-regressions.py \
+  --kernel-context ../linux-net-v5 --revision HEAD \
   --work-dir "$scratch/c" --output-dir "$scratch/reports"
 ```
 
-The expected result is 104 passes with no sanitizer diagnostics. The runner
-saves generated C, individual suite results and `v4-summary.json`. Use `--cc`
-to select a compiler. Omit `--revision` to test the kernel working tree.
+Expected v5 result: **118 passes, 0 failures**, without sanitizer diagnostics.
+The runner saves generated C, individual suite results and `v5-summary.json`.
+Use `--cc` to select a compiler. Omit `--revision` to test a working tree.
 
-## Validation through 10 December 2026
+The same expanded suite on the sent v4 patch gives **109 passes and 9 expected
+assertion failures**. All 104 carried-forward assertions pass on both versions.
+The additional 14 assertions cover the reported MAC retry behavior. See the
+[v5 validation record](docs/validation-v5.md) for the comparison command and
+expected failure names. A compile error or missing report invalidates a run.
 
-The native net source passed 104 source-extraction cases and iavf-only builds
-with two x86 configurations. The tested Ubuntu 7.0.0-38-generic backport passed
-34 source-extraction cases and the module ABI checks. In an Intel X722 VF lab
-A/B, the backport recovered carrier and IPv6 traffic after an injected
-post-reset Admin Queue initialization failure. The baseline stayed without
-carrier during the 30-second observation window.
+## Validation through 11 December 2026
 
-A follow-up 15 hours and 11 minutes after A/B found the same boot still running
-the temporarily loaded clean Ubuntu backport, with carrier, increasing traffic
-counters, zero checked error/drop counters and no new matching kernel journal
-messages. The snapshot and journal provide evidence at that observation point.
-See the [v4 validation record](docs/validation-v4.md) for what each check covers.
+The full userspace A/B passed on Linux with GCC 13.3 and ASan/UBSan. Native
+iavf-only `allmodconfig` and `allyesconfig` builds passed with GCC 13.4, `W=1`
+and `-Werror` on changed C objects, without driver warnings.
 
-## Historical files
+A bootable kernel containing v5 booted in an SR-IOV guest and the clean module
+bound to an Intel Adaptive VF. The test VF remained administratively down.
+This establishes boot and driver binding. **Native MAC retry and packet
+recovery have not been tested on hardware.** Mock PF acknowledgments do not
+establish hardware filter programming, concurrency or real kernel allocation
+failure behavior.
 
+The earlier Ubuntu-backport hardware A/B covered queue restart after a
+post-reset Admin Queue initialization error. Its primary-MAC API differs from
+the native path, so that result does not validate the v5 MAC retry correction.
+
+## Historical revisions
+
+- [V4 patch](patches/v4/0001-iavf-restore-queues-after-failed-VF-reset.patch)
+  and [validation](docs/validation-v4.md).
 - [V3 patch](patches/v3/0001-iavf-restore-queues-after-failed-VF-reset.patch),
   [validation](docs/validation-v3.md) and [frozen tests](tests/v3/README.md).
 - [V2 patch](patches/v2/0001-iavf-restore-queues-after-failed-VF-reset.patch),
   [validation](docs/validation-v2.md) and [frozen tests](tests/v2/).
-- [Lab hook and hardware test instructions](lab/README.md). The one-shot lab
-  hook is separate from the proposed fix.
-
-The root `0001-iavf-reset-fault-injection.patch`,
-`0002-iavf-restore-queues-after-reinit.patch`, `check-iavf-finish-config.py` and
-`iavf-reset-regression.py` are the original v1 work. The original hook uses
-kernel function error injection. The later lab hook uses a one-shot module
-parameter.

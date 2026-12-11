@@ -22,6 +22,18 @@ def function(source, name, optional=False):
             return source[start:end+1]
     raise ValueError(name)
 
+
+def mac_add_call(source, adapter, rollback='NULL'):
+    """Build a harness-only call to either revision's extracted ADD sender."""
+    declaration = function(source, 'iavf_add_ether_addrs').split('{', 1)[0]
+    parameter_count = declaration.count(',') + 1
+    if parameter_count == 1:
+        return f'iavf_add_ether_addrs({adapter})'
+    if parameter_count == 2:
+        return f'iavf_add_ether_addrs({adapter}, {rollback})'
+    raise ValueError('unsupported ADD sender declaration')
+
+
 PRELUDE = r'''
 #include <stdbool.h>
 #include <stddef.h>
