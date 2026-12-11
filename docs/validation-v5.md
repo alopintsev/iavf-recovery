@@ -95,6 +95,11 @@ differs from the native path, so that result does not validate this MAC fix.
 
 ## Remaining review points
 
+This patch addresses queue restart after failed VF reinitialization and the
+MAC retry handling required by that recovery path. Complete VF configuration
+replay, including the pre-existing VLAN, FDIR and promiscuous-state gaps, is
+outside its scope and should be considered separately.
+
 V5 addresses the MAC retry issue from the v4 review. It does not add complete
 VLAN/FDIR/promiscuous/allmulti-state replay. The recovery path can still lose
 that configuration through `iavf_disable_vf()`.
@@ -102,3 +107,17 @@ that configuration through `iavf_disable_vf()`.
 Automatic queue recovery retains the fixed two-second interval. RTNL is
 released between attempts, but allocation, IRQ synchronization and inner
 diagnostics can repeat. V5 adds no exponential backoff or retry cap.
+
+## Submission status
+
+The reply to the v4 review can present the C A/B results and the boot/bind
+check. The native v5 kernel booted and iavf bound to an Intel Adaptive VF
+(8086:1889). The interface remained administratively down. Native MAC retry
+has not been tested on hardware. Kernel selftests were not part of this v5
+validation.
+
+The v5 email reroll is deferred while configuration replay and retry backoff
+are discussed. The [netdev resubmission rules](https://docs.kernel.org/process/maintainer-netdev.html#resending-after-review)
+require addressing prior feedback before resending, unless a reviewer directs
+otherwise. The changelog links to the
+[previous v4 posting](https://lore.kernel.org/intel-wired-lan/179689058943.98344.10263372273141815599.iavf-v4@gmail.com/).

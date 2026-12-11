@@ -8,7 +8,7 @@
     "drivers/net/ethernet/intel/iavf/iavf_virtchnl.c": "42420bd15f559137ed4e4a62a32c2bc2624bdc830b367b3cf1b54b3491e7e377"
   },
   "driver_diff_sha256": "9d4de23f200d6da33503b542271a1c59fe1b3f487ca66769ad852d8074ef1b5a",
-  "mail_patch_sha256": "0077ab5cad9ba640db81c052696542257ea6b39391612bafb54e4214a749558e",
+  "mail_patch_sha256": "af37bb8b802e16c30c00c2762c334bfadc7177fe02ded82fe2b33ec222f9d97f",
   "delta_sha256": "0115aa28368ba59219e7067abcb9d85a37bcd40735d8f29384066b4035d093b4",
   "harness_sha256": {
     "check-finish-config.py": "d62f823d73594243f8e119a5354670a7fdbc34677a226e1d93007acdedaf7387",
@@ -73,5 +73,8 @@
     "Earlier Ubuntu-backport hardware A/B covered queue restart and uses a different primary-MAC API.",
     "No complete VLAN/FDIR/promiscuous-state replay, exponential backoff or retry cap is added."
   ],
-  "submission_status": "V5 candidate published for inspection; not submitted by email."
+  "submission_status": "V5 candidate published for inspection. Reply to v4 prepared; email reroll deferred while configuration replay and retry-policy review points are discussed. No v5 email has been sent.",
+  "mac_retry_discovery": "AI review of v4; confirmed by source-extracted C tests with kernel/PF stubs.",
+  "kernel_selftests": "Not part of this v5 validation.",
+  "previous_posting": "https://lore.kernel.org/intel-wired-lan/179689058943.98344.10263372273141815599.iavf-v4@gmail.com/"
 }

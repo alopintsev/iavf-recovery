@@ -39,6 +39,11 @@ a synchronous error, or the current hw.mac.addr for an asynchronous error.
 This prevents a stale PRIMARY flag from being reused for an extra filter.
 Keep pending deletes and filters outside the failed batch unchanged.
 
+The MAC retry gap was identified by an AI review of v4 and confirmed by
+source-extracted C tests with kernel/PF stubs. The native MAC retry error
+path has not been exercised on hardware. Kernel selftests were not part
+of this v5 validation.
+
 Bind each traffic vector's NAPI to its IRQ after request_irq() succeeds
 so retries restore the notifier. Detach NAPI before freeing an acquired
 IRQ. Leave partial unwind to the request helper and skip unused vectors
@@ -55,6 +60,9 @@ Fixes: d916d273041b ("Revert "iavf: Do not restart Tx queues after reset task fa
 Signed-off-by: Alexander Lopintsev <cldlss@gmail.com>
 ---
 Changes since v4:
+Previous posting:
+https://lore.kernel.org/intel-wired-lan/179689058943.98344.10263372273141815599.iavf-v4@gmail.com/
+
 - Pass the exact synchronous rollback address to iavf_add_ether_addrs().
   The normal AQ dispatcher passes NULL. Do not infer rollback from a
   difference between netdev->dev_addr and adapter->hw.mac.addr.
@@ -82,17 +90,23 @@ Validation:
 - iavf-only allmodconfig and allyesconfig builds passed with GCC 13.4,
   W=1 and -Werror for changed C files, without driver warnings.
 - A bootable 7.4.0-rc5 kernel containing v5 booted in an SR-IOV guest.
-  The clean v5 module bound to the Intel VF. The test VF remained
-  administratively down. This is a boot/bind check; native MAC retry
-  and packet recovery have not been tested on hardware.
+  The clean iavf module bound to an Intel Adaptive VF (8086:1889).
+  The interface remained administratively down. Native MAC retry
+  has not been tested on hardware. This is a boot/bind check.
+- Kernel selftests were not part of this v5 validation.
 - The earlier Ubuntu-backport hardware A/B covered queue restart after
   a post-reset Admin Queue initialization error. Its older MAC API
   differs from the native path, so it does not validate this MAC fix.
 
 Scope and remaining review points:
-- V5 addresses the MAC retry issue from the v4 review. It does not add
-  VLAN/FDIR/promiscuous-state replay. The existing recovery path can
-  still lose that configuration after iavf_disable_vf().
+This patch addresses queue restart after failed VF reinitialization and
+the MAC retry handling required by that recovery path. Complete VF
+configuration replay, including the pre-existing VLAN, FDIR and
+promiscuous-state gaps, is outside its scope and should be considered
+separately.
+
+- Automatic queue restart can expose the existing configuration replay
+  gaps through iavf_disable_vf(). This remains an open review point.
 - Automatic queue recovery retains the fixed two-second retry policy.
   RTNL is released between attempts, but repeated allocation, IRQ
   synchronization and inner diagnostics remain. No exponential

@@ -15,7 +15,10 @@ MAC filters and preserves pending deletes.
 - [Machine-readable validation summary](validation/v5/results.json)
 
 V5 is an upstream draft published for inspection. It has not been submitted by
-email. The net base remains `be528d59ee51e34b1df4fafee5b4cb871831223c`.
+email. The email reroll is deferred while configuration replay and retry-policy
+review points are discussed. The reply to v4 can present the existing C-test
+results with their stated limits. The net base remains
+`be528d59ee51e34b1df4fafee5b4cb871831223c`.
 The patch and source SHA-256 values identify the tested candidate; the zero
 commit identifier in the mail draft does not identify a kernel commit.
 
